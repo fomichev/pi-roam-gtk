@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Pi Roam
+Comment=Native GNOME/GTK4 wrapper for Pi Roam
+Exec=pi-roam-gtk
+Icon=com.earendil.PiRoam
+Terminal=false
+Categories=Development;Utility;
+StartupNotify=true
+StartupWMClass=com.earendil.PiRoam

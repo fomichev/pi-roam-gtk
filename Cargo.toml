@@ -1,0 +1,13 @@
+[package]
+name = "pi-roam-gtk"
+version = "0.1.0"
+edition = "2024"
+description = "Native GNOME/GTK4 + WebKitGTK wrapper for Pi Roam"
+
+[dependencies]
+gtk4 = { version = "0.11", features = ["v4_14"] }
+libadwaita = { version = "0.9", features = ["v1_6"] }
+webkit6 = { version = "0.6", features = ["v2_46"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+glib-unix = "0.22"
