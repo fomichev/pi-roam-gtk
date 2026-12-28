@@ -1466,7 +1466,6 @@ fn build_ui(
     }
 
     app.set_accels_for_action("win.settings", &["<Primary>comma"]);
-    app.set_accels_for_action("win.quit", &["<Primary>q"]);
     app.set_accels_for_action("win.toggle-titlebar", &["<Alt>f"]);
     app.set_accels_for_action("win.fullscreen", &["F11"]);
     app.set_accels_for_action("win.reload", &["<Primary>r", "F5"]);

@@ -46,4 +46,3 @@ This builds the release binary and installs:
 | `Alt+Left` / `Alt+Right` | Back / Forward |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset |
 | `Ctrl+Shift+I` / `F12` | Web Inspector |
-| `Ctrl+Q` | Quit |
