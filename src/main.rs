@@ -1085,12 +1085,12 @@ fn build_ui(
 
     let back_btn = gtk4::Button::builder()
         .icon_name("go-previous-symbolic")
-        .tooltip_text("Back (Alt+Left)")
+        .tooltip_text("Back")
         .sensitive(false)
         .build();
     let fwd_btn = gtk4::Button::builder()
         .icon_name("go-next-symbolic")
-        .tooltip_text("Forward (Alt+Right)")
+        .tooltip_text("Forward")
         .sensitive(false)
         .build();
     let reload_btn = gtk4::Button::builder()
@@ -1492,16 +1492,10 @@ fn build_ui(
         window.add_action(&act);
     }
 
-    app.set_accels_for_action("win.settings", &["<Primary>comma"]);
     app.set_accels_for_action("win.toggle-titlebar", &["<Alt>f"]);
-    app.set_accels_for_action("win.fullscreen", &["F11"]);
-    app.set_accels_for_action("win.reload", &["F5"]);
     app.set_accels_for_action("win.zoom-in", &["<Primary>plus", "<Primary>equal"]);
     app.set_accels_for_action("win.zoom-out", &["<Primary>minus"]);
     app.set_accels_for_action("win.zoom-reset", &["<Primary>0"]);
-    app.set_accels_for_action("win.inspector", &["<Primary><Shift>i", "F12"]);
-    app.set_accels_for_action("win.back", &["<Alt>Left"]);
-    app.set_accels_for_action("win.forward", &["<Alt>Right"]);
 
     // Close handler: stop pi-roam if we started it
     {
