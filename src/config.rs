@@ -25,6 +25,16 @@ pub struct AppConfig {
     #[serde(default)]
     pub zoom_level: Option<f64>,
     #[serde(default)]
+    pub hide_titlebar: Option<bool>,
+    #[serde(default)]
+    pub fullscreen: bool,
+    #[serde(default)]
+    pub maximized: bool,
+    #[serde(default)]
+    pub window_width: Option<i32>,
+    #[serde(default)]
+    pub window_height: Option<i32>,
+    #[serde(default)]
     pub permissions: BTreeMap<String, Vec<String>>,
 }
 

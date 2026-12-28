@@ -140,26 +140,39 @@ enum StartupEvent {
     CancelledAndStopped,
 }
 
-fn hide_titlebar_flag_path() -> PathBuf {
+fn legacy_hide_titlebar_flag_path() -> PathBuf {
     let home = env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     let data_home = env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{home}/.local/share"));
     PathBuf::from(format!("{data_home}/pi-roam-gtk/hide-titlebar"))
 }
 
 fn load_hide_titlebar() -> bool {
-    hide_titlebar_flag_path().exists()
+    let cfg = load_config();
+    cfg.hide_titlebar
+        .unwrap_or_else(|| legacy_hide_titlebar_flag_path().exists())
 }
 
 fn save_hide_titlebar(hide: bool) {
-    let path = hide_titlebar_flag_path();
-    if hide {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+    let mut cfg = load_config();
+    cfg.hide_titlebar = Some(hide);
+    save_config(&cfg);
+    let _ = std::fs::remove_file(legacy_hide_titlebar_flag_path());
+}
+
+fn save_window_geometry(win: &adw::ApplicationWindow) {
+    let mut cfg = load_config();
+    cfg.fullscreen = win.is_fullscreen();
+    cfg.maximized = win.is_maximized();
+    if !win.is_fullscreen() && !win.is_maximized() {
+        let (w, h) = win.default_size();
+        let w = if w > 0 { w } else { win.width() };
+        let h = if h > 0 { h } else { win.height() };
+        if w >= 200 && h >= 200 {
+            cfg.window_width = Some(w);
+            cfg.window_height = Some(h);
         }
-        let _ = std::fs::write(&path, b"1\n");
-    } else {
-        let _ = std::fs::remove_file(&path);
     }
+    save_config(&cfg);
 }
 
 fn webkit_dirs() -> (String, String) {
@@ -1057,11 +1070,12 @@ fn build_ui(
         return;
     }
 
+    let initial_cfg = load_config();
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Pi Roam")
-        .default_width(1400)
-        .default_height(900)
+        .default_width(initial_cfg.window_width.unwrap_or(1400))
+        .default_height(initial_cfg.window_height.unwrap_or(900))
         .build();
 
     let webview = build_webview(app, &window, &lifecycle);
@@ -1229,8 +1243,10 @@ fn build_ui(
         .build();
     {
         let app = app.clone();
+        let window = window.clone();
         let lifecycle = lifecycle.clone();
         update_banner.connect_button_clicked(move |_| {
+            save_window_geometry(&window);
             if let Ok(mut s) = lifecycle.lock() {
                 s.restart_requested = true;
             }
@@ -1244,7 +1260,7 @@ fn build_ui(
 
     let toolbar_view = adw::ToolbarView::new();
     toolbar_view.add_top_bar(&header);
-    toolbar_view.set_reveal_top_bars(!load_hide_titlebar());
+    toolbar_view.set_reveal_top_bars(!load_hide_titlebar() && !initial_cfg.fullscreen);
     toolbar_view.set_content(Some(&content_box));
     window.set_content(Some(&toolbar_view));
 
@@ -1390,11 +1406,22 @@ fn build_ui(
     {
         let tv = toolbar_view.clone();
         window.connect_fullscreened_notify(move |win| {
-            if win.is_fullscreen() {
+            let fs = win.is_fullscreen();
+            let mut cfg = load_config();
+            cfg.fullscreen = fs;
+            save_config(&cfg);
+            if fs {
                 tv.set_reveal_top_bars(false);
             } else {
                 tv.set_reveal_top_bars(!load_hide_titlebar());
             }
+        });
+    }
+    {
+        window.connect_maximized_notify(move |win| {
+            let mut cfg = load_config();
+            cfg.maximized = win.is_maximized();
+            save_config(&cfg);
         });
     }
     {
@@ -1484,6 +1511,7 @@ fn build_ui(
         let loading_page = loading_page.clone();
 
         window.connect_close_request(move |win| {
+            save_window_geometry(win);
             let mut state = lifecycle.lock().unwrap();
 
             if state.restart_requested {
@@ -1560,6 +1588,11 @@ fn build_ui(
         });
     }
 
+    if initial_cfg.fullscreen {
+        window.set_fullscreened(true);
+    } else if initial_cfg.maximized {
+        window.set_maximized(true);
+    }
     window.present();
 
     // Decide initial connection target: CLI `--url` overrides saved config
