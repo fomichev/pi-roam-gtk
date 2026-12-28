@@ -48,6 +48,17 @@ pub fn grant_permissions(origin: &str, keys: &[&str]) {
     save_config(&cfg);
 }
 
+pub fn revoke_permission(origin: &str, key: &str) {
+    let mut cfg = load_config();
+    if let Some(entry) = cfg.permissions.get_mut(origin) {
+        entry.retain(|a| a != key);
+        if entry.is_empty() {
+            cfg.permissions.remove(origin);
+        }
+        save_config(&cfg);
+    }
+}
+
 pub fn clear_permissions() {
     let mut cfg = load_config();
     cfg.permissions.clear();

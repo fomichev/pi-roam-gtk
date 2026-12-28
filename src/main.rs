@@ -3,7 +3,7 @@ mod server;
 
 use config::{
     Mode, clear_permissions, grant_permissions, is_permission_allowed, load_config,
-    normalize_remote_url, origin_of, save_config, saved_permission_count,
+    normalize_remote_url, origin_of, revoke_permission, save_config, saved_permission_count,
 };
 use gtk4::gio;
 use gtk4::glib;
@@ -481,6 +481,7 @@ fn build_webview(
 struct UiHandles {
     app: adw::Application,
     window: adw::ApplicationWindow,
+    toolbar_view: adw::ToolbarView,
     stack: gtk4::Stack,
     loading_page: adw::StatusPage,
     cancel_btn: gtk4::Button,
@@ -706,24 +707,26 @@ fn set_and_save_zoom(wv: &webkit6::WebView, zoom: f64) {
     save_config(&cfg);
 }
 
-fn show_connection_dialog(ui: &UiHandles) {
+fn show_settings_dialog(ui: &UiHandles) {
     let cfg = load_config();
 
-    let dialog = adw::Dialog::builder()
-        .title("Connection")
-        .content_width(480)
+    let dialog = adw::PreferencesDialog::builder()
+        .title("Settings")
+        .content_width(540)
+        .content_height(560)
         .build();
 
-    let toolbar = adw::ToolbarView::new();
-    let header = adw::HeaderBar::new();
-    toolbar.add_top_bar(&header);
+    // ── Page 1: Connection & Appearance ──────────────────────────────────────
+    let conn_page = adw::PreferencesPage::builder()
+        .title("Connection")
+        .icon_name("network-server-symbolic")
+        .build();
 
-    let page = adw::PreferencesPage::new();
-    let group = adw::PreferencesGroup::builder()
+    let instance_group = adw::PreferencesGroup::builder()
         .title("Pi Roam Instance")
         .description(
             "Connect to this machine's local Pi or a remote Pi URL. \
-             To sign in to a remote Pi for the first time, paste a one-time Sign-in Link \
+             For first-time remote sign-in, paste a one-time Sign-in Link \
              from Your settings → Sign-ins and security → Sign in another device \
              (only the base URL is saved; one-time tokens are never written to disk).",
         )
@@ -776,74 +779,224 @@ fn show_connection_dialog(ui: &UiHandles) {
         });
     }
 
-    group.add(&local_row);
-    group.add(&remote_row);
-    group.add(&url_entry);
-    page.add(&group);
-
-    // Saved hardware permissions reset
-    let perm_count = saved_permission_count();
-    let perm_group = adw::PreferencesGroup::builder()
-        .title("Permissions")
-        .build();
-    let reset_perms_btn = gtk4::Button::builder()
-        .label("Reset")
-        .valign(gtk4::Align::Center)
-        .sensitive(perm_count > 0)
-        .build();
-    reset_perms_btn.add_css_class("destructive-action");
-
-    let perm_row = adw::ActionRow::builder()
-        .title("Saved Site Permissions")
-        .subtitle(if perm_count == 0 {
-            "No saved microphone, camera, or location permissions".to_string()
-        } else {
-            format!("{perm_count} saved permission(s) across Pi instances")
-        })
-        .build();
-    perm_row.add_suffix(&reset_perms_btn);
-    {
-        let perm_row = perm_row.clone();
-        reset_perms_btn.connect_clicked(move |btn| {
-            clear_permissions();
-            btn.set_sensitive(false);
-            perm_row.set_subtitle("No saved microphone, camera, or location permissions");
-        });
-    }
-    perm_group.add(&perm_row);
-    page.add(&perm_group);
-
     let error_label = gtk4::Label::builder()
         .halign(gtk4::Align::Start)
         .wrap(true)
         .visible(false)
+        .margin_top(6)
         .build();
     error_label.add_css_class("error");
 
     let connect_btn = gtk4::Button::builder()
         .label("Connect")
-        .halign(gtk4::Align::End)
+        .valign(gtk4::Align::Center)
         .build();
     connect_btn.add_css_class("suggested-action");
-    connect_btn.add_css_class("pill");
 
-    let footer = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .spacing(8)
-        .margin_start(18)
-        .margin_end(18)
-        .margin_bottom(18)
+    let apply_row = adw::ActionRow::builder()
+        .title("Apply Connection")
+        .subtitle("Switch to the selected Pi instance")
         .build();
-    footer.append(&error_label);
-    footer.append(&connect_btn);
+    apply_row.add_suffix(&connect_btn);
 
-    let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    content.append(&page);
-    content.append(&footer);
+    instance_group.add(&local_row);
+    instance_group.add(&remote_row);
+    instance_group.add(&url_entry);
+    instance_group.add(&apply_row);
+    instance_group.add(&error_label);
+    conn_page.add(&instance_group);
 
-    toolbar.set_content(Some(&content));
-    dialog.set_child(Some(&toolbar));
+    // Appearance group
+    let appearance_group = adw::PreferencesGroup::builder()
+        .title("Appearance")
+        .build();
 
+    let hide_tb_switch = adw::SwitchRow::builder()
+        .title("Hide Title Bar")
+        .subtitle("Toggle anytime with Alt+F")
+        .active(!ui.toolbar_view.reveals_top_bars())
+        .build();
+    {
+        let tv = ui.toolbar_view.clone();
+        hide_tb_switch.connect_active_notify(move |sw| {
+            let hide = sw.is_active();
+            tv.set_reveal_top_bars(!hide);
+            save_hide_titlebar(hide);
+        });
+    }
+
+    let zoom_pct_label = gtk4::Label::new(Some(&format!(
+        "{}%",
+        (ui.webview.zoom_level() * 100.0).round() as i32
+    )));
+    zoom_pct_label.set_width_chars(5);
+
+    let zoom_out_btn = gtk4::Button::builder()
+        .icon_name("zoom-out-symbolic")
+        .valign(gtk4::Align::Center)
+        .tooltip_text("Zoom Out (Ctrl+-)")
+        .build();
+    let zoom_in_btn = gtk4::Button::builder()
+        .icon_name("zoom-in-symbolic")
+        .valign(gtk4::Align::Center)
+        .tooltip_text("Zoom In (Ctrl++)")
+        .build();
+    let zoom_reset_btn = gtk4::Button::builder()
+        .label("Reset")
+        .valign(gtk4::Align::Center)
+        .tooltip_text("Reset Zoom (Ctrl+0)")
+        .build();
+
+    let zoom_controls = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .valign(gtk4::Align::Center)
+        .build();
+    zoom_controls.append(&zoom_out_btn);
+    zoom_controls.append(&zoom_pct_label);
+    zoom_controls.append(&zoom_in_btn);
+    zoom_controls.append(&zoom_reset_btn);
+
+    {
+        let wv = ui.webview.clone();
+        let lbl = zoom_pct_label.clone();
+        zoom_out_btn.connect_clicked(move |_| {
+            set_and_save_zoom(&wv, wv.zoom_level() - 0.1);
+            lbl.set_text(&format!("{}%", (wv.zoom_level() * 100.0).round() as i32));
+        });
+    }
+    {
+        let wv = ui.webview.clone();
+        let lbl = zoom_pct_label.clone();
+        zoom_in_btn.connect_clicked(move |_| {
+            set_and_save_zoom(&wv, wv.zoom_level() + 0.1);
+            lbl.set_text(&format!("{}%", (wv.zoom_level() * 100.0).round() as i32));
+        });
+    }
+    {
+        let wv = ui.webview.clone();
+        let lbl = zoom_pct_label.clone();
+        zoom_reset_btn.connect_clicked(move |_| {
+            set_and_save_zoom(&wv, 1.0);
+            lbl.set_text("100%");
+        });
+    }
+
+    let zoom_row = adw::ActionRow::builder()
+        .title("Zoom Level")
+        .subtitle("Persisted across restarts")
+        .build();
+    zoom_row.add_suffix(&zoom_controls);
+
+    appearance_group.add(&hide_tb_switch);
+    appearance_group.add(&zoom_row);
+    conn_page.add(&appearance_group);
+
+    dialog.add(&conn_page);
+
+    // ── Page 2: Permissions ──────────────────────────────────────────────────
+    let perms_page = adw::PreferencesPage::builder()
+        .title("Permissions")
+        .icon_name("security-high-symbolic")
+        .build();
+
+    let current_origin = ui
+        .webview
+        .uri()
+        .and_then(|u| origin_of(u.as_str()))
+        .or_else(|| {
+            ui.lifecycle
+                .lock()
+                .ok()
+                .and_then(|s| s.active_origin.clone())
+        });
+
+    let site_group = adw::PreferencesGroup::builder()
+        .title("Site Permissions")
+        .description(match &current_origin {
+            Some(origin) => format!(
+                "Always-allow permissions for {origin}. \
+                 Disabled permissions will prompt when requested. \
+                 Notifications and clipboard are always allowed."
+            ),
+            None => "Connect to a Pi instance to configure per-site permissions.".to_string(),
+        })
+        .build();
+
+    let mut switch_rows: Vec<(adw::SwitchRow, &'static str)> = Vec::new();
+    let perm_defs: &[(&'static str, &str, &str)] = &[
+        ("microphone", "Microphone", "Allow voice input without prompting"),
+        ("camera", "Camera", "Allow video input without prompting"),
+        ("display", "Screen Sharing", "Allow screen capture without prompting"),
+        (
+            "device-info",
+            "Audio/Video Device List",
+            "Allow enumerating microphone and speaker names",
+        ),
+        ("location", "Location", "Allow geolocation access without prompting"),
+    ];
+
+    for &(key, title, subtitle) in perm_defs {
+        let active = current_origin
+            .as_deref()
+            .map(|o| is_permission_allowed(o, &[key]))
+            .unwrap_or(false);
+        let row = adw::SwitchRow::builder()
+            .title(title)
+            .subtitle(subtitle)
+            .active(active)
+            .sensitive(current_origin.is_some())
+            .build();
+        if let Some(origin) = current_origin.clone() {
+            row.connect_active_notify(move |sw| {
+                if sw.is_active() {
+                    grant_permissions(&origin, &[key]);
+                } else {
+                    revoke_permission(&origin, key);
+                }
+            });
+        }
+        site_group.add(&row);
+        switch_rows.push((row, key));
+    }
+    perms_page.add(&site_group);
+
+    let reset_group = adw::PreferencesGroup::new();
+    let perm_count = saved_permission_count();
+    let reset_perms_btn = gtk4::Button::builder()
+        .label("Reset All")
+        .valign(gtk4::Align::Center)
+        .sensitive(perm_count > 0)
+        .build();
+    reset_perms_btn.add_css_class("destructive-action");
+
+    let reset_row = adw::ActionRow::builder()
+        .title("Reset Saved Permissions")
+        .subtitle(if perm_count == 0 {
+            "No saved permissions across Pi instances".to_string()
+        } else {
+            format!("{perm_count} saved permission(s) across all Pi instances")
+        })
+        .build();
+    reset_row.add_suffix(&reset_perms_btn);
+    {
+        let reset_row = reset_row.clone();
+        let switch_rows = switch_rows.clone();
+        reset_perms_btn.connect_clicked(move |btn| {
+            clear_permissions();
+            for (row, _) in &switch_rows {
+                row.set_active(false);
+            }
+            btn.set_sensitive(false);
+            reset_row.set_subtitle("No saved permissions across Pi instances");
+        });
+    }
+    reset_group.add(&reset_row);
+    perms_page.add(&reset_group);
+
+    dialog.add(&perms_page);
+
+    // Wire Connect action
     let apply_connection = {
         let ui = ui.clone();
         let dialog = dialog.clone();
@@ -942,9 +1095,9 @@ fn build_ui(
 
     // Menu button
     let menu = gio::Menu::new();
-    let conn_section = gio::Menu::new();
-    conn_section.append(Some("Connection…"), Some("win.connection"));
-    menu.append_section(None, &conn_section);
+    let settings_section = gio::Menu::new();
+    settings_section.append(Some("Settings…"), Some("win.settings"));
+    menu.append_section(None, &settings_section);
 
     let view_section = gio::Menu::new();
     view_section.append(Some("Toggle Title Bar"), Some("win.toggle-titlebar"));
@@ -1003,7 +1156,7 @@ fn build_ui(
         .build();
     cancel_btn.add_css_class("pill");
 
-    let loading_conn_btn = gtk4::Button::builder().label("Connection…").build();
+    let loading_conn_btn = gtk4::Button::builder().label("Settings…").build();
     loading_conn_btn.add_css_class("pill");
 
     let loading_actions = gtk4::Box::builder()
@@ -1039,7 +1192,7 @@ fn build_ui(
     retry_btn.add_css_class("pill");
     retry_btn.add_css_class("suggested-action");
 
-    let conn_btn = gtk4::Button::builder().label("Connection…").build();
+    let conn_btn = gtk4::Button::builder().label("Settings…").build();
     conn_btn.add_css_class("pill");
 
     let quit_btn = gtk4::Button::builder().label("Quit").build();
@@ -1112,6 +1265,7 @@ fn build_ui(
     let ui = UiHandles {
         app: app.clone(),
         window: window.clone(),
+        toolbar_view: toolbar_view.clone(),
         stack: stack.clone(),
         loading_page: loading_page.clone(),
         cancel_btn: cancel_btn.clone(),
@@ -1147,7 +1301,7 @@ fn build_ui(
     }
     {
         let ui = ui.clone();
-        loading_conn_btn.connect_clicked(move |_| show_connection_dialog(&ui));
+        loading_conn_btn.connect_clicked(move |_| show_settings_dialog(&ui));
     }
     {
         let ui = ui.clone();
@@ -1161,7 +1315,7 @@ fn build_ui(
     }
     {
         let ui = ui.clone();
-        conn_btn.connect_clicked(move |_| show_connection_dialog(&ui));
+        conn_btn.connect_clicked(move |_| show_settings_dialog(&ui));
     }
 
     // Track WebView load completion & failures so remote connects show progress/errors cleanly
@@ -1211,8 +1365,8 @@ fn build_ui(
     // Window actions & keyboard shortcuts
     {
         let ui = ui.clone();
-        let act = gio::SimpleAction::new("connection", None);
-        act.connect_activate(move |_, _| show_connection_dialog(&ui));
+        let act = gio::SimpleAction::new("settings", None);
+        act.connect_activate(move |_, _| show_settings_dialog(&ui));
         window.add_action(&act);
     }
     {
@@ -1311,7 +1465,7 @@ fn build_ui(
         window.add_action(&act);
     }
 
-    app.set_accels_for_action("win.connection", &["<Primary>comma"]);
+    app.set_accels_for_action("win.settings", &["<Primary>comma"]);
     app.set_accels_for_action("win.quit", &["<Primary>q"]);
     app.set_accels_for_action("win.toggle-titlebar", &["<Alt>f"]);
     app.set_accels_for_action("win.fullscreen", &["F11"]);

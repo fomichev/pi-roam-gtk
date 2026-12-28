@@ -9,7 +9,7 @@ Native GNOME/GTK4 + libadwaita + WebKitGTK 6.0 desktop wrapper for [Pi Roam](htt
   - If the Pi instance (`default`, or `--pi <name>`) is **already running**, attaches directly to it (using the owner sign-in URL from `pi-roam start`) and leaves it running on quit.
   - If it is **not running**, starts it via `pi-roam start` and stops it cleanly via `pi-roam stop` when the window is closed.
 - **Remote Pi**:
-  - Open **Menu → Connection…** (`Ctrl+,`) or pass `--url <url>` to connect to a remote Pi (reverse proxy, tunnel, or Radius URL).
+  - Open **Menu → Settings…** (`Ctrl+,`) or pass `--url <url>` to connect to a remote Pi (reverse proxy, tunnel, or Radius URL).
   - For first-time sign-in on a remote Pi, paste a one-time Sign-in Link from **Your settings → Sign-ins and security → Sign in another device** (or an owner link from `pi-roam` on the remote host). Pi Roam stores the session in WebKit’s persistent storage, and `pi-roam-gtk` saves only the base URL in `$XDG_CONFIG_HOME/pi-roam-gtk/config.json` (never the one-time token).
 - Persists WebKit cookies/storage under `$XDG_DATA_HOME/pi-roam-gtk/webkit`.
 - Opens external links in the default browser and forwards web notifications to GNOME notifications.
@@ -39,7 +39,7 @@ This builds the release binary and installs:
 
 | Shortcut | Action |
 |---|---|
-| `Ctrl+,` | Connection settings (Local Pi / Remote URL) |
+| `Ctrl+,` | Settings (Connection, Appearance, Site Permissions) |
 | `Alt+F` | Toggle title bar (persisted across restarts) |
 | `F11` | Toggle fullscreen |
 | `Ctrl+R` / `F5` | Reload |
