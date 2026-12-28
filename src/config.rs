@@ -21,6 +21,8 @@ pub struct AppConfig {
     pub mode: Mode,
     #[serde(default)]
     pub remote_url: Option<String>,
+    #[serde(default)]
+    pub zoom_level: Option<f64>,
 }
 
 fn config_path() -> PathBuf {

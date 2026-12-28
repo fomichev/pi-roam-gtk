@@ -204,6 +204,10 @@ fn build_webview(
         .vexpand(true)
         .build();
 
+    if let Some(zoom) = load_config().zoom_level {
+        webview.set_zoom_level(zoom.clamp(0.5, 3.0));
+    }
+
     // Handle external links in decide-policy
     {
         let window = window.clone();
@@ -538,6 +542,14 @@ fn connect_local(ui: &UiHandles) {
     });
 }
 
+fn set_and_save_zoom(wv: &webkit6::WebView, zoom: f64) {
+    let clamped = ((zoom.clamp(0.5, 3.0)) * 100.0).round() / 100.0;
+    wv.set_zoom_level(clamped);
+    let mut cfg = load_config();
+    cfg.zoom_level = Some(clamped);
+    save_config(&cfg);
+}
+
 fn show_connection_dialog(ui: &UiHandles) {
     let cfg = load_config();
 
@@ -657,10 +669,10 @@ fn show_connection_dialog(ui: &UiHandles) {
                 match normalize_remote_url(&raw) {
                     Ok((load_url, saved_base)) => {
                         error_label.set_visible(false);
-                        save_config(&AppConfig {
-                            mode: Mode::Remote,
-                            remote_url: Some(saved_base),
-                        });
+                        let mut next = load_config();
+                        next.mode = Mode::Remote;
+                        next.remote_url = Some(saved_base);
+                        save_config(&next);
                         dialog.close();
                         connect_remote(&ui, &load_url);
                     }
@@ -1024,8 +1036,7 @@ fn build_ui(app: &adw::Application, cli_args: CliArgs, lifecycle: Arc<Mutex<Life
         let wv = webview.clone();
         let act = gio::SimpleAction::new("zoom-in", None);
         act.connect_activate(move |_, _| {
-            let z = (wv.zoom_level() + 0.1).min(3.0);
-            wv.set_zoom_level(z);
+            set_and_save_zoom(&wv, wv.zoom_level() + 0.1);
         });
         window.add_action(&act);
     }
@@ -1033,15 +1044,14 @@ fn build_ui(app: &adw::Application, cli_args: CliArgs, lifecycle: Arc<Mutex<Life
         let wv = webview.clone();
         let act = gio::SimpleAction::new("zoom-out", None);
         act.connect_activate(move |_, _| {
-            let z = (wv.zoom_level() - 0.1).max(0.5);
-            wv.set_zoom_level(z);
+            set_and_save_zoom(&wv, wv.zoom_level() - 0.1);
         });
         window.add_action(&act);
     }
     {
         let wv = webview.clone();
         let act = gio::SimpleAction::new("zoom-reset", None);
-        act.connect_activate(move |_, _| wv.set_zoom_level(1.0));
+        act.connect_activate(move |_, _| set_and_save_zoom(&wv, 1.0));
         window.add_action(&act);
     }
     {
