@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::env;
 use std::path::PathBuf;
 
@@ -23,6 +24,42 @@ pub struct AppConfig {
     pub remote_url: Option<String>,
     #[serde(default)]
     pub zoom_level: Option<f64>,
+    #[serde(default)]
+    pub permissions: BTreeMap<String, Vec<String>>,
+}
+
+pub fn is_permission_allowed(origin: &str, keys: &[&str]) -> bool {
+    let cfg = load_config();
+    let Some(allowed) = cfg.permissions.get(origin) else {
+        return false;
+    };
+    keys.iter().all(|k| allowed.iter().any(|a| a == k))
+}
+
+pub fn grant_permissions(origin: &str, keys: &[&str]) {
+    let mut cfg = load_config();
+    let entry = cfg.permissions.entry(origin.to_string()).or_default();
+    for k in keys {
+        if !entry.iter().any(|a| a == k) {
+            entry.push((*k).to_string());
+        }
+    }
+    entry.sort();
+    save_config(&cfg);
+}
+
+pub fn clear_permissions() {
+    let mut cfg = load_config();
+    cfg.permissions.clear();
+    save_config(&cfg);
+}
+
+pub fn saved_permission_count() -> usize {
+    load_config()
+        .permissions
+        .values()
+        .map(|v| v.len())
+        .sum()
 }
 
 fn config_path() -> PathBuf {

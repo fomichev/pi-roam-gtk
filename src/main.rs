@@ -1,7 +1,10 @@
 mod config;
 mod server;
 
-use config::{Mode, load_config, normalize_remote_url, origin_of, save_config};
+use config::{
+    Mode, clear_permissions, grant_permissions, is_permission_allowed, load_config,
+    normalize_remote_url, origin_of, save_config, saved_permission_count,
+};
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -303,10 +306,16 @@ fn build_webview(
         });
     }
 
-    // Allow notifications / clipboard / mic / camera / audio device enumeration for Pi Roam's origin
+    // Handle permission requests:
+    // - Notifications & Clipboard: auto-allowed for the active Pi Roam origin.
+    // - Microphone / Camera / Screen Sharing / Device List / Location: prompt with
+    //   Deny / Allow Once / Always Allow (persisted per origin in config.json).
+    // - Everything else: denied by default.
     {
         let lifecycle = lifecycle.clone();
+        let window = window.clone();
         webview.connect_permission_request(move |wv, request| {
+            let current_origin = wv.uri().and_then(|u| origin_of(u.as_str()));
             let is_trusted_origin = wv
                 .uri()
                 .map(|u| {
@@ -320,14 +329,104 @@ fn build_webview(
 
             if is_trusted_origin
                 && (request.is::<webkit6::NotificationPermissionRequest>()
-                    || request.is::<webkit6::ClipboardPermissionRequest>()
-                    || request.is::<webkit6::UserMediaPermissionRequest>()
-                    || request.is::<webkit6::DeviceInfoPermissionRequest>())
+                    || request.is::<webkit6::ClipboardPermissionRequest>())
             {
                 request.allow();
                 return true;
             }
-            false
+
+            let Some(origin) = current_origin else {
+                request.deny();
+                return true;
+            };
+
+            let (keys, labels): (Vec<&'static str>, Vec<&'static str>) =
+                if let Some(um) = request.downcast_ref::<webkit6::UserMediaPermissionRequest>() {
+                    let mut k = Vec::new();
+                    let mut l = Vec::new();
+                    if webkit6::functions::user_media_permission_is_for_audio_device(um) {
+                        k.push("microphone");
+                        l.push("microphone");
+                    }
+                    if webkit6::functions::user_media_permission_is_for_video_device(um) {
+                        k.push("camera");
+                        l.push("camera");
+                    }
+                    if webkit6::functions::user_media_permission_is_for_display_device(um) {
+                        k.push("display");
+                        l.push("screen sharing");
+                    }
+                    if k.is_empty() {
+                        k.push("media");
+                        l.push("media devices");
+                    }
+                    (k, l)
+                } else if request.is::<webkit6::DeviceInfoPermissionRequest>() {
+                    // If mic or camera is already Always Allowed, don't nag again for device labels
+                    if is_permission_allowed(&origin, &["microphone"])
+                        || is_permission_allowed(&origin, &["camera"])
+                    {
+                        request.allow();
+                        return true;
+                    }
+                    (vec!["device-info"], vec!["audio/video device list"])
+                } else if request.is::<webkit6::GeolocationPermissionRequest>() {
+                    (vec!["location"], vec!["location"])
+                } else {
+                    request.deny();
+                    return true;
+                };
+
+            if is_permission_allowed(&origin, &keys) {
+                request.allow();
+                return true;
+            }
+
+            let what = match labels.as_slice() {
+                [a] => (*a).to_string(),
+                [a, b] => format!("{a} and {b}"),
+                many => {
+                    let last = many.last().copied().unwrap_or("");
+                    format!("{}, and {last}", many[..many.len() - 1].join(", "))
+                }
+            };
+            let title_what = {
+                let mut chars = what.chars();
+                match chars.next() {
+                    Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+                    None => what.clone(),
+                }
+            };
+
+            let alert = adw::AlertDialog::builder()
+                .heading(format!("Allow {title_what} Access?"))
+                .body(format!("{origin} is requesting access to your {what}."))
+                .default_response("once")
+                .close_response("deny")
+                .build();
+            alert.add_responses(&[
+                ("deny", "Deny"),
+                ("once", "Allow Once"),
+                ("always", "Always Allow"),
+            ]);
+            alert.set_response_appearance("always", adw::ResponseAppearance::Suggested);
+
+            let req = request.clone();
+            alert.connect_response(None, move |_dlg, response| match response {
+                "always" => {
+                    grant_permissions(&origin, &keys);
+                    req.allow();
+                }
+                "once" => {
+                    req.allow();
+                }
+                _ => {
+                    req.deny();
+                }
+            });
+
+            alert.present(Some(&window));
+            true
         });
     }
 
@@ -648,6 +747,38 @@ fn show_connection_dialog(ui: &UiHandles) {
     group.add(&remote_row);
     group.add(&url_entry);
     page.add(&group);
+
+    // Saved hardware permissions reset
+    let perm_count = saved_permission_count();
+    let perm_group = adw::PreferencesGroup::builder()
+        .title("Permissions")
+        .build();
+    let reset_perms_btn = gtk4::Button::builder()
+        .label("Reset")
+        .valign(gtk4::Align::Center)
+        .sensitive(perm_count > 0)
+        .build();
+    reset_perms_btn.add_css_class("destructive-action");
+
+    let perm_row = adw::ActionRow::builder()
+        .title("Saved Site Permissions")
+        .subtitle(if perm_count == 0 {
+            "No saved microphone, camera, or location permissions".to_string()
+        } else {
+            format!("{perm_count} saved permission(s) across Pi instances")
+        })
+        .build();
+    perm_row.add_suffix(&reset_perms_btn);
+    {
+        let perm_row = perm_row.clone();
+        reset_perms_btn.connect_clicked(move |btn| {
+            clear_permissions();
+            btn.set_sensitive(false);
+            perm_row.set_subtitle("No saved microphone, camera, or location permissions");
+        });
+    }
+    perm_group.add(&perm_row);
+    page.add(&perm_group);
 
     let error_label = gtk4::Label::builder()
         .halign(gtk4::Align::Start)
