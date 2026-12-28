@@ -1,7 +1,7 @@
 mod config;
 mod server;
 
-use config::{AppConfig, Mode, load_config, normalize_remote_url, origin_of, save_config};
+use config::{Mode, load_config, normalize_remote_url, origin_of, save_config};
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -195,11 +195,19 @@ fn build_webview(
         .enable_smooth_scrolling(true)
         .enable_webgl(true)
         .enable_media_stream(true)
+        .enable_webaudio(true)
+        .enable_webrtc(true)
+        .media_playback_requires_user_gesture(false)
+        .build();
+
+    let website_policies = webkit6::WebsitePolicies::builder()
+        .autoplay(webkit6::AutoplayPolicy::Allow)
         .build();
 
     let webview = webkit6::WebView::builder()
         .network_session(&network_session)
         .settings(&settings)
+        .website_policies(&website_policies)
         .hexpand(true)
         .vexpand(true)
         .build();
@@ -295,17 +303,33 @@ fn build_webview(
         });
     }
 
-    // Allow notifications / clipboard / media for Pi Roam
-    webview.connect_permission_request(|_wv, request| {
-        if request.is::<webkit6::NotificationPermissionRequest>()
-            || request.is::<webkit6::ClipboardPermissionRequest>()
-            || request.is::<webkit6::UserMediaPermissionRequest>()
-        {
-            request.allow();
-            return true;
-        }
-        false
-    });
+    // Allow notifications / clipboard / mic / camera / audio device enumeration for Pi Roam's origin
+    {
+        let lifecycle = lifecycle.clone();
+        webview.connect_permission_request(move |wv, request| {
+            let is_trusted_origin = wv
+                .uri()
+                .map(|u| {
+                    let active = lifecycle
+                        .lock()
+                        .ok()
+                        .and_then(|s| s.active_origin.clone());
+                    is_allowed_uri(u.as_str(), active.as_deref())
+                })
+                .unwrap_or(false);
+
+            if is_trusted_origin
+                && (request.is::<webkit6::NotificationPermissionRequest>()
+                    || request.is::<webkit6::ClipboardPermissionRequest>()
+                    || request.is::<webkit6::UserMediaPermissionRequest>()
+                    || request.is::<webkit6::DeviceInfoPermissionRequest>())
+            {
+                request.allow();
+                return true;
+            }
+            false
+        });
+    }
 
     // Sync page title to window title
     {
