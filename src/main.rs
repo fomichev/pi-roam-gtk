@@ -13,10 +13,14 @@ use libadwaita::prelude::*;
 use server::PiRoamCli;
 use std::cell::RefCell;
 use std::env;
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
+use std::process::Command;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::SystemTime;
 use webkit6::prelude::*;
 
 const APP_ID: &str = "com.earendil.PiRoam";
@@ -26,12 +30,33 @@ struct CliArgs {
     pi_name: String,
     pi_roam_bin: Option<PathBuf>,
     url: Option<String>,
+    adopt_local: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BinStamp {
+    dev: u64,
+    ino: u64,
+    modified: Option<SystemTime>,
+}
+
+fn read_bin_stamp(path: &std::path::Path) -> Option<BinStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || (meta.mode() & 0o111 == 0) {
+        return None;
+    }
+    Some(BinStamp {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        modified: meta.modified().ok(),
+    })
 }
 
 fn parse_args() -> CliArgs {
     let mut pi_name = "default".to_string();
     let mut pi_roam_bin = None;
     let mut url = None;
+    let mut adopt_local = false;
     let mut args = env::args().skip(1);
 
     while let Some(arg) = args.next() {
@@ -60,6 +85,9 @@ fn parse_args() -> CliArgs {
                     std::process::exit(2);
                 }
             }
+            "--adopt-local" => {
+                adopt_local = true;
+            }
             "-h" | "--help" => {
                 println!(
                     "Usage: pi-roam-gtk [--pi <name>] [--pi-roam-bin <path>] [--url <url>]\n\n\
@@ -82,6 +110,7 @@ fn parse_args() -> CliArgs {
         pi_name,
         pi_roam_bin,
         url,
+        adopt_local,
     }
 }
 
@@ -98,6 +127,7 @@ struct Lifecycle {
     started_by_us: bool,
     stopping: bool,
     close_requested: bool,
+    restart_requested: bool,
     active_origin: Option<String>,
     pending_load_gen: Option<u64>,
     next_load_gen: u64,
@@ -616,6 +646,9 @@ fn connect_local(ui: &UiHandles) {
                                 s.started_by_us = true;
                                 false
                             }
+                        } else if cli_args.adopt_local {
+                            s.started_by_us = true;
+                            false
                         } else {
                             false
                         }
@@ -859,7 +892,12 @@ fn show_connection_dialog(ui: &UiHandles) {
     dialog.present(Some(&ui.window));
 }
 
-fn build_ui(app: &adw::Application, cli_args: CliArgs, lifecycle: Arc<Mutex<Lifecycle>>) {
+fn build_ui(
+    app: &adw::Application,
+    cli_args: CliArgs,
+    lifecycle: Arc<Mutex<Lifecycle>>,
+    exe_watch: Option<(PathBuf, BinStamp)>,
+) {
     // If already open, just present the existing window
     if let Some(existing) = app.active_window() {
         existing.present();
@@ -1024,16 +1062,52 @@ fn build_ui(app: &adw::Application, cli_args: CliArgs, lifecycle: Arc<Mutex<Life
     // Stack
     let stack = gtk4::Stack::new();
     stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
+    stack.set_vexpand(true);
     stack.add_named(&loading_page, Some("loading"));
     stack.add_named(&error_page, Some("error"));
     stack.add_named(&webview, Some("web"));
     stack.set_visible_child_name("loading");
 
+    // Slim update banner (placed above stack so it shows even when title bar is hidden)
+    let update_banner = adw::Banner::builder()
+        .title("A new version of Pi Roam has been installed")
+        .button_label("Restart")
+        .revealed(false)
+        .build();
+    {
+        let app = app.clone();
+        let lifecycle = lifecycle.clone();
+        update_banner.connect_button_clicked(move |_| {
+            if let Ok(mut s) = lifecycle.lock() {
+                s.restart_requested = true;
+            }
+            app.quit();
+        });
+    }
+
+    let content_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    content_box.append(&update_banner);
+    content_box.append(&stack);
+
     let toolbar_view = adw::ToolbarView::new();
     toolbar_view.add_top_bar(&header);
     toolbar_view.set_reveal_top_bars(!load_hide_titlebar());
-    toolbar_view.set_content(Some(&stack));
+    toolbar_view.set_content(Some(&content_box));
     window.set_content(Some(&toolbar_view));
+
+    // Watch our own executable for in-place updates (e.g. `./install.sh`)
+    if let Some((exe_path, initial_stamp)) = exe_watch {
+        let banner = update_banner.clone();
+        glib::timeout_add_seconds_local(2, move || {
+            if let Some(current) = read_bin_stamp(&exe_path) {
+                if current != initial_stamp {
+                    banner.set_revealed(true);
+                    return glib::ControlFlow::Break;
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+    }
 
     let ui = UiHandles {
         app: app.clone(),
@@ -1259,6 +1333,11 @@ fn build_ui(app: &adw::Application, cli_args: CliArgs, lifecycle: Arc<Mutex<Life
         window.connect_close_request(move |win| {
             let mut state = lifecycle.lock().unwrap();
 
+            if state.restart_requested {
+                // Keep pi-roam alive across self-restart
+                return glib::Propagation::Proceed;
+            }
+
             if state.stopping {
                 return glib::Propagation::Stop;
             }
@@ -1351,8 +1430,14 @@ fn build_ui(app: &adw::Application, cli_args: CliArgs, lifecycle: Arc<Mutex<Life
 }
 
 fn main() -> glib::ExitCode {
+    let raw_args: Vec<String> = env::args().collect();
     let cli_args = parse_args();
     let lifecycle = Arc::new(Mutex::new(Lifecycle::default()));
+
+    let exe_path = env::current_exe().ok();
+    let exe_watch = exe_path
+        .as_ref()
+        .and_then(|p| read_bin_stamp(p).map(|stamp| (p.clone(), stamp)));
 
     let app = adw::Application::builder()
         .application_id(APP_ID)
@@ -1361,15 +1446,45 @@ fn main() -> glib::ExitCode {
     {
         let cli_args = cli_args.clone();
         let lifecycle = lifecycle.clone();
+        let exe_watch = exe_watch.clone();
         app.connect_activate(move |app| {
-            build_ui(app, cli_args.clone(), lifecycle.clone());
+            build_ui(
+                app,
+                cli_args.clone(),
+                lifecycle.clone(),
+                exe_watch.clone(),
+            );
         });
     }
 
-    let argv0 = env::args()
-        .next()
+    let argv0 = raw_args
+        .first()
+        .cloned()
         .unwrap_or_else(|| "pi-roam-gtk".to_string());
     let exit_code = app.run_with_args(&[&argv0]);
+
+    // If user clicked Restart on the update banner, exec the newly installed binary
+    let (restart, pass_adopt) = lifecycle
+        .lock()
+        .map(|s| (s.restart_requested, s.started_by_us))
+        .unwrap_or((false, false));
+
+    if restart {
+        if let Some(ref exe) = exe_path {
+            let mut cmd = Command::new(exe);
+            for arg in raw_args.iter().skip(1) {
+                if arg != "--adopt-local" {
+                    cmd.arg(arg);
+                }
+            }
+            if pass_adopt {
+                cmd.arg("--adopt-local");
+            }
+            let err = cmd.exec();
+            eprintln!("Failed to re-exec {}: {err}", exe.display());
+        }
+        return exit_code;
+    }
 
     // Safety net: if we exited abnormally while still owning pi-roam, stop it now
     if let Ok(mut s) = lifecycle.lock() {
