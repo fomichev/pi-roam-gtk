@@ -82,6 +82,12 @@ fn parse_args() -> CliArgs {
     }
 }
 
+#[derive(Debug, Clone)]
+enum ConnectTarget {
+    Local,
+    Remote(String),
+}
+
 #[derive(Debug, Default)]
 struct Lifecycle {
     cli: Option<PiRoamCli>,
@@ -90,6 +96,9 @@ struct Lifecycle {
     stopping: bool,
     close_requested: bool,
     active_origin: Option<String>,
+    pending_load_gen: Option<u64>,
+    next_load_gen: u64,
+    last_target: Option<ConnectTarget>,
 }
 
 enum StartupEvent {
@@ -317,11 +326,23 @@ struct UiHandles {
     window: adw::ApplicationWindow,
     stack: gtk4::Stack,
     loading_page: adw::StatusPage,
+    cancel_btn: gtk4::Button,
     error_page: adw::StatusPage,
     webview: webkit6::WebView,
     reload_btn: gtk4::Button,
     cli_args: CliArgs,
     lifecycle: Arc<Mutex<Lifecycle>>,
+}
+
+fn display_url_without_secret(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
+
+fn show_error(ui: &UiHandles, icon: &str, title: &str, description: &str) {
+    ui.error_page.set_icon_name(Some(icon));
+    ui.error_page.set_title(title);
+    ui.error_page.set_description(Some(description));
+    ui.stack.set_visible_child_name("error");
 }
 
 fn stop_owned_local_in_background(lifecycle: &Arc<Mutex<Lifecycle>>) {
@@ -347,18 +368,55 @@ fn connect_remote(ui: &UiHandles, raw_url: &str) {
     match normalize_remote_url(raw_url) {
         Ok((load_url, _saved_base)) => {
             stop_owned_local_in_background(&ui.lifecycle);
-            if let Ok(mut s) = ui.lifecycle.lock() {
+
+            let load_gen = {
+                let mut s = ui.lifecycle.lock().unwrap();
+                s.next_load_gen += 1;
+                let g = s.next_load_gen;
+                s.pending_load_gen = Some(g);
                 s.active_origin = origin_of(&load_url);
-            }
+                s.last_target = Some(ConnectTarget::Remote(load_url.clone()));
+                g
+            };
+
+            let display_url = display_url_without_secret(&load_url).to_string();
+            ui.loading_page.set_title("Connecting to Pi Roam…");
+            ui.loading_page
+                .set_description(Some(&format!("Connecting to {display_url}")));
+            ui.cancel_btn.set_visible(true);
+            ui.reload_btn.set_sensitive(false);
+            ui.stack.set_visible_child_name("loading");
+
             ui.webview.load_uri(&load_url);
-            ui.reload_btn.set_sensitive(true);
-            ui.stack.set_visible_child_name("web");
+
+            // 15-second connection timeout so unreachable hosts don't hang silently
+            let ui_timeout = ui.clone();
+            glib::timeout_add_seconds_local_once(15, move || {
+                let timed_out = {
+                    let mut s = ui_timeout.lifecycle.lock().unwrap();
+                    if s.pending_load_gen == Some(load_gen) {
+                        s.pending_load_gen = None;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if timed_out {
+                    ui_timeout.webview.stop_loading();
+                    show_error(
+                        &ui_timeout,
+                        "network-offline-symbolic",
+                        "Connection Timed Out",
+                        &format!(
+                            "Could not reach {display_url} within 15 seconds.\n\
+                             Check that the remote Pi Roam instance is running and reachable."
+                        ),
+                    );
+                }
+            });
         }
         Err(err) => {
-            ui.error_page.set_icon_name(Some("dialog-error-symbolic"));
-            ui.error_page.set_title("Invalid Remote URL");
-            ui.error_page.set_description(Some(&err));
-            ui.stack.set_visible_child_name("error");
+            show_error(&ui, "dialog-error-symbolic", "Invalid Remote URL", &err);
         }
     }
 }
@@ -370,11 +428,16 @@ fn connect_local(ui: &UiHandles) {
             return;
         }
         state.starting = true;
+        state.pending_load_gen = None;
+        state.last_target = Some(ConnectTarget::Local);
     }
 
+    ui.webview.stop_loading();
     ui.loading_page.set_title("Starting Pi Roam…");
     ui.loading_page
         .set_description(Some(&format!("Launching Pi '{}' locally", ui.cli_args.pi_name)));
+    ui.cancel_btn.set_visible(false);
+    ui.reload_btn.set_sensitive(false);
     ui.stack.set_visible_child_name("loading");
 
     let (tx, rx) = std::sync::mpsc::channel::<StartupEvent>();
@@ -724,27 +787,55 @@ fn build_ui(app: &adw::Application, cli_args: CliArgs, lifecycle: Arc<Mutex<Life
         });
     }
 
-    // Loading page
+    // Loading page (spinner + Cancel / Connection buttons for remote connects)
     let spinner = adw::Spinner::new();
     spinner.set_width_request(36);
     spinner.set_height_request(36);
 
+    let cancel_btn = gtk4::Button::builder()
+        .label("Cancel")
+        .visible(false)
+        .build();
+    cancel_btn.add_css_class("pill");
+
+    let loading_conn_btn = gtk4::Button::builder().label("Connection…").build();
+    loading_conn_btn.add_css_class("pill");
+
+    let loading_actions = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(12)
+        .halign(gtk4::Align::Center)
+        .build();
+    loading_actions.append(&cancel_btn);
+    loading_actions.append(&loading_conn_btn);
+
+    let loading_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(20)
+        .halign(gtk4::Align::Center)
+        .build();
+    loading_box.append(&spinner);
+    loading_box.append(&loading_actions);
+
     let loading_page = adw::StatusPage::builder()
         .title("Starting Pi Roam…")
         .description(format!("Launching Pi '{}' locally", cli_args.pi_name))
-        .child(&spinner)
+        .child(&loading_box)
         .build();
 
-    // Error page with Connection Settings + Quit buttons
+    // Error page with Retry + Connection Settings + Quit buttons
     let error_actions = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(12)
         .halign(gtk4::Align::Center)
         .build();
 
+    let retry_btn = gtk4::Button::builder().label("Retry").build();
+    retry_btn.add_css_class("pill");
+    retry_btn.add_css_class("suggested-action");
+
     let conn_btn = gtk4::Button::builder().label("Connection…").build();
     conn_btn.add_css_class("pill");
-    conn_btn.add_css_class("suggested-action");
 
     let quit_btn = gtk4::Button::builder().label("Quit").build();
     quit_btn.add_css_class("pill");
@@ -753,6 +844,7 @@ fn build_ui(app: &adw::Application, cli_args: CliArgs, lifecycle: Arc<Mutex<Life
         quit_btn.connect_clicked(move |_| window.close());
     }
 
+    error_actions.append(&retry_btn);
     error_actions.append(&conn_btn);
     error_actions.append(&quit_btn);
 
@@ -781,6 +873,7 @@ fn build_ui(app: &adw::Application, cli_args: CliArgs, lifecycle: Arc<Mutex<Life
         window: window.clone(),
         stack: stack.clone(),
         loading_page: loading_page.clone(),
+        cancel_btn: cancel_btn.clone(),
         error_page: error_page.clone(),
         webview: webview.clone(),
         reload_btn: reload_btn.clone(),
@@ -788,9 +881,90 @@ fn build_ui(app: &adw::Application, cli_args: CliArgs, lifecycle: Arc<Mutex<Life
         lifecycle: lifecycle.clone(),
     };
 
+    // Wire Cancel, Retry, and Connection buttons
+    {
+        let ui = ui.clone();
+        cancel_btn.connect_clicked(move |_| {
+            let target_desc = {
+                let mut s = ui.lifecycle.lock().unwrap();
+                s.pending_load_gen = None;
+                match &s.last_target {
+                    Some(ConnectTarget::Remote(u)) => {
+                        format!("Cancelled connecting to {}.", display_url_without_secret(u))
+                    }
+                    _ => "Connection cancelled.".to_string(),
+                }
+            };
+            ui.webview.stop_loading();
+            show_error(
+                &ui,
+                "process-stop-symbolic",
+                "Connection Cancelled",
+                &target_desc,
+            );
+        });
+    }
+    {
+        let ui = ui.clone();
+        loading_conn_btn.connect_clicked(move |_| show_connection_dialog(&ui));
+    }
+    {
+        let ui = ui.clone();
+        retry_btn.connect_clicked(move |_| {
+            let target = ui.lifecycle.lock().ok().and_then(|s| s.last_target.clone());
+            match target {
+                Some(ConnectTarget::Remote(url)) => connect_remote(&ui, &url),
+                _ => connect_local(&ui),
+            }
+        });
+    }
     {
         let ui = ui.clone();
         conn_btn.connect_clicked(move |_| show_connection_dialog(&ui));
+    }
+
+    // Track WebView load completion & failures so remote connects show progress/errors cleanly
+    {
+        let ui = ui.clone();
+        webview.connect_load_changed(move |_wv, event| {
+            if matches!(
+                event,
+                webkit6::LoadEvent::Committed | webkit6::LoadEvent::Finished
+            ) {
+                let was_pending = {
+                    let mut s = ui.lifecycle.lock().unwrap();
+                    s.pending_load_gen.take().is_some()
+                };
+                if was_pending {
+                    ui.reload_btn.set_sensitive(true);
+                    ui.stack.set_visible_child_name("web");
+                }
+            }
+        });
+    }
+    {
+        let ui = ui.clone();
+        webview.connect_load_failed(move |_wv, _event, failing_uri, error| {
+            // Ignore deliberate cancellations and external-link policy handoffs
+            if error.matches(webkit6::NetworkError::Cancelled)
+                || error.matches(webkit6::PolicyError::FrameLoadInterruptedByPolicyChange)
+            {
+                return false;
+            }
+
+            if let Ok(mut s) = ui.lifecycle.lock() {
+                s.pending_load_gen = None;
+            }
+
+            let display_uri = display_url_without_secret(failing_uri);
+            show_error(
+                &ui,
+                "network-offline-symbolic",
+                "Could Not Connect",
+                &format!("Failed to load {display_uri}:\n{error}"),
+            );
+            true
+        });
     }
 
     // Window actions & keyboard shortcuts
