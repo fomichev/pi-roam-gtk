@@ -1095,7 +1095,7 @@ fn build_ui(
         .build();
     let reload_btn = gtk4::Button::builder()
         .icon_name("view-refresh-symbolic")
-        .tooltip_text("Reload (Ctrl+R)")
+        .tooltip_text("Reload")
         .sensitive(false)
         .build();
 
@@ -1495,7 +1495,7 @@ fn build_ui(
     app.set_accels_for_action("win.settings", &["<Primary>comma"]);
     app.set_accels_for_action("win.toggle-titlebar", &["<Alt>f"]);
     app.set_accels_for_action("win.fullscreen", &["F11"]);
-    app.set_accels_for_action("win.reload", &["<Primary>r", "F5"]);
+    app.set_accels_for_action("win.reload", &["F5"]);
     app.set_accels_for_action("win.zoom-in", &["<Primary>plus", "<Primary>equal"]);
     app.set_accels_for_action("win.zoom-out", &["<Primary>minus"]);
     app.set_accels_for_action("win.zoom-reset", &["<Primary>0"]);

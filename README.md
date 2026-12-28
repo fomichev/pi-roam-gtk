@@ -42,7 +42,7 @@ This builds the release binary and installs:
 | `Ctrl+,` | Settings (Connection, Appearance, Site Permissions) |
 | `Alt+F` | Toggle title bar (persisted across restarts) |
 | `F11` | Toggle fullscreen |
-| `Ctrl+R` / `F5` | Reload |
+| `F5` | Reload |
 | `Alt+Left` / `Alt+Right` | Back / Forward |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset |
 | `Ctrl+Shift+I` / `F12` | Web Inspector |
